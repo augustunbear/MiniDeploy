@@ -31,3 +31,9 @@ Compose builds finish before `up`. Deployment requires either a configured `heal
 Dockerfile deployments retain the last verified image tag and attempt to restore it after a failed deployment. `rollback -Name NAME` restores that image and verifies the configured HTTP health path. This does not roll back database state. Compose rollback is **not** implemented: builds fail before replacing containers, but a failure during `up` or health verification may require manual recovery. For stateful Compose services, take an application-consistent backup and verify recovery steps before updating.
 
 This package passed Windows PowerShell 5.1 syntax and smoke tests in the authoring environment. Docker Desktop and application deployment require validation on the target Mini PC. Weekly automatic deployment remains disabled.
+
+## GitHub releases
+
+Push a version tag such as `v2.8.2` to run the Windows PowerShell 5.1 tests and publish a GitHub Release with `MiniDeploy-v2.8.2.zip`. Tags such as `v2.8.2-rc.1` publish as prereleases.
+
+The installer ZIP is built from the tagged commit using a fixed list of installer scripts, documentation, and installer tests. The workflow checks those files for common credential patterns and verifies the uploaded ZIP before publishing the release.

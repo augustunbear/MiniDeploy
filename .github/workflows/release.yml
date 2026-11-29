@@ -1,0 +1,86 @@
+name: Publish MiniDeploy release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: minideploy-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Run Windows PowerShell tests
+        run: |
+          .\tests\SmokeTest.ps1
+          .\tests\TailnetTest.ps1
+          .\.github\tests\ReleaseArchiveTest.ps1
+
+      - name: Build installer ZIP from the tagged commit
+        id: archive
+        run: |
+          $archive = & .\.github\scripts\New-ReleaseArchive.ps1 -Commit $env:GITHUB_SHA -Tag $env:GITHUB_REF_NAME -OutputDirectory $env:RUNNER_TEMP
+          "path=$($archive.Path)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "sha256=$($archive.Sha256)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Verify and publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALLER_PATH: ${{ steps.archive.outputs.path }}
+          INSTALLER_SHA256: ${{ steps.archive.outputs.sha256 }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $repo = $env:GITHUB_REPOSITORY
+          $name = Split-Path -Leaf $env:INSTALLER_PATH
+          $prerelease = $tag.Contains('-')
+          $lookup = gh release view $tag --repo $repo --json isDraft,isPrerelease,assets,url 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            if (($lookup | Out-String) -notmatch 'release not found|HTTP 404') {
+              throw 'Could not check for an existing GitHub Release.'
+            }
+            $options = @('--repo', $repo, '--verify-tag', '--draft', '--generate-notes', '--title', "MiniDeploy $tag")
+            if ($prerelease) { $options += '--prerelease' }
+            gh release create $tag @options
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the release draft.' }
+            $lookup = gh release view $tag --repo $repo --json isDraft,isPrerelease,assets,url
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read the release draft.' }
+          }
+
+          $release = $lookup | ConvertFrom-Json
+          if ($release.isPrerelease -ne $prerelease) { throw 'Existing release has a different prerelease status.' }
+          $assets = @($release.assets | Where-Object { $_ })
+          if ($assets.Count -eq 0 -and $release.isDraft) {
+            gh release upload $tag $env:INSTALLER_PATH --repo $repo
+            if ($LASTEXITCODE -ne 0) { throw 'Could not upload the installer ZIP.' }
+          } elseif ($assets.Count -ne 1 -or $assets[0].name -ne $name) {
+            throw 'Existing release assets differ from the expected installer ZIP.'
+          }
+
+          $download = Join-Path $env:RUNNER_TEMP "verified-$name"
+          gh release download $tag --repo $repo --pattern $name --output $download
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the uploaded ZIP for verification.' }
+          $hash = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash
+          if ($hash -ne $env:INSTALLER_SHA256) { throw 'Uploaded ZIP does not match the tested installer.' }
+
+          if ($release.isDraft) {
+            gh release edit $tag --repo $repo --draft=false
+            if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified release.' }
+          } else {
+            Write-Host "Release already published with the verified ZIP: $($release.url)"
+          }
